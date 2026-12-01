@@ -81,6 +81,7 @@
     <div class="m" id="monthLabel"></div>
     <button id="nextM">›</button>
   </div>
+  <div class="small" id="periodLabel" style="text-align:center; margin-top:2px"></div>
 </header>
 
 <main>
@@ -103,7 +104,7 @@
     </div>
     <div class="card">
       <div style="font-weight:700; margin-bottom:6px">レシートの写真から追加</div>
-      <div class="small">写真を撮ると 金額と日付とお店を読んで 確認待ちに入るよ<br>読み取りが違ったら 確認待ちで直してね</div>
+      <div class="small">写真を撮ると 金額と日付とお店を読んで 確認待ちに入るよ<br>明細が読めたら その場で分類ごとに分けて登録できるよ<br>読み取りが違ったら 確認待ちで直してね</div>
       <input type="file" id="receiptCam" accept="image/*" capture="environment" style="display:none">
       <input type="file" id="receiptPick" accept="image/*" style="display:none">
       <div class="row2"><button class="btn sub" id="receiptCamBtn">📷 レシートを撮る</button><button class="btn sub" id="receiptPickBtn">🖼 写真から選ぶ</button></div>
@@ -126,7 +127,11 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbyWigLaDfYDs5ssIC21DDrR
 const PAYS = { card:'カード', cash:'現金', paypay:'PayPay', bank:'口座引き落とし', other:'その他' };
 const FIXED_NAME = '固定費';
 let pass = localStorage.getItem('kakei_pass') || '';
-let month = (()=>{ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'); })();
+// 月の区切りは25日スタート・24日締め（「○月分」＝前月25日〜当月24日。例：12月分＝11/25〜12/24）
+function dateStrOf(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function periodKeyOf(d){ const base = d.getDate()>=25 ? new Date(d.getFullYear(), d.getMonth()+1, 1) : new Date(d.getFullYear(), d.getMonth(), 1); return base.getFullYear()+'-'+String(base.getMonth()+1).padStart(2,'0'); }
+function periodRangeOf(m){ const p=m.split('-').map(Number); const start=new Date(p[0], p[1]-2, 25), end=new Date(p[0], p[1]-1, 24); return { start, end, startStr:dateStrOf(start), endStr:dateStrOf(end) }; }
+let month = periodKeyOf(new Date());
 let state = null;
 let view = 'sum';
 const CAT_ORDER = ['食料品','外食','日用品','車','固定費','ローン・住居','にこ','はるか','てっぺい','こうめ','その他'];
@@ -159,7 +164,8 @@ async function load(){
   sortCats();
   render();
 }
-function monthText(m){ const [y,mm]=m.split('-'); return y+'年'+Number(mm)+'月'; }
+function monthText(m){ const [y,mm]=m.split('-'); return y+'年'+Number(mm)+'月分'; }
+function periodText(m){ const r=periodRangeOf(m); return (r.start.getMonth()+1)+'/'+r.start.getDate()+'〜'+(r.end.getMonth()+1)+'/'+r.end.getDate(); }
 function shiftMonth(m, d){ const [y,mm]=m.split('-').map(Number); const dt=new Date(y, mm-1+d, 1); return dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0'); }
 
 function suggest(tx){
@@ -195,6 +201,7 @@ function diffHtml(cur, prev){
 
 function render(){
   document.getElementById('monthLabel').textContent = monthText(month);
+  document.getElementById('periodLabel').textContent = '集計期間：' + periodText(month) + '（25日スタート・24日締め）';
   const badge = document.getElementById('waitBadge');
   if (state.waiting.length){ badge.style.display='inline-block'; badge.textContent = state.waiting.length; } else badge.style.display='none';
   document.getElementById('view-wait').style.display = view==='wait' ? '' : 'none';
@@ -237,12 +244,14 @@ function renderWait(){
   el.querySelectorAll('.tx').forEach(n=> n.addEventListener('click', ()=> openEditor(Number(n.dataset.id))));
 }
 
-function ymOf(d){ return d.toLocaleDateString('sv-SE', { timeZone:'Asia/Tokyo' }).slice(0,7); }
+function dayIndex(base, dateStr){ const d=new Date(dateStr+'T00:00:00'); const b=new Date(base.getFullYear(), base.getMonth(), base.getDate()); return Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - b)/86400000); }
 function cutPrev(list){
   const now = new Date();
-  if (month !== ymOf(now)) return list || [];
-  const d = now.getDate();
-  return (list || []).filter(t => Number(String(t.date).slice(8,10)) <= d);
+  if (month !== periodKeyOf(now)) return list || [];
+  // 今月分が期間の何日目まで進んでいるかを見て、先月分も同じ日数ぶんだけに絞る
+  const elapsed = dayIndex(periodRangeOf(month).start, dateStrOf(now));
+  const prevStart = periodRangeOf(shiftMonth(month,-1)).start;
+  return (list || []).filter(t => dayIndex(prevStart, t.date) <= elapsed);
 }
 function renderSum(){
   const el = document.getElementById('view-sum');
@@ -250,7 +259,7 @@ function renderSum(){
   const cur = totals(state.monthTransactions), prev = totals(prevList);
   const total = state.monthTransactions.reduce((s,t)=>s+t.amount,0);
   const prevTotal = prevList.reduce((s,t)=>s+t.amount,0);
-  const cmpLabel = (month === ymOf(new Date())) ? '先月の同じ日まで' : '先月';
+  const cmpLabel = (month === periodKeyOf(new Date())) ? '先月の同じ日まで' : '先月';
   CMP = cmpLabel;
   let html = '';
   // 固定費の見直しサイン
@@ -273,6 +282,14 @@ function renderSum(){
   html += '<div class="card"><div class="donutwrap"><div class="donut" style="background:'+donutBg+'"><div class="hole"><div class="t">'+yen(total)+'</div><div class="s">'+monthText(month)+'</div></div></div>' +
     '<div style="flex:1"><div style="font-weight:700">合計 '+yen(total)+'</div><div>'+diffHtml(total, prevTotal)+'</div>' +
     '<div class="small" style="margin-top:6px">分類ずみ '+state.monthTransactions.length+'件<br>確認待ち '+state.waiting.length+'件</div></div></div></div>';
+  // カード引き落とし（集計対象外）の表示
+  const pr = periodRangeOf(month);
+  const trs = (state.transfers || []).filter(t => t.date >= pr.startStr && t.date <= pr.endStr);
+  if (trs.length){
+    html += '<div class="card"><div style="font-weight:700;margin-bottom:4px">カード引き落とし（集計対象外）</div>' +
+      '<div class="small">カードの利用は1件ずつ数えているので、口座からの引き落としは二重にならないよう合計に入れていないよ</div>' +
+      trs.map(t=>'<div class="tx"><div class="dot" style="background:#c9bda3"></div><div class="body"><div class="desc">'+esc(t.description || '(内容なし)')+'</div><div class="sub">'+esc(t.date)+' ・ 口座からの引き落とし</div></div><div class="amt">'+yen(t.amount)+'</div></div>').join('') + '</div>';
+  }
   html += '<div class="card">' + (state.categories||[]).map(c=>{
     if (!cur[c.id] && !prev[c.id]) return '';
     return '<div class="catrow" data-cat="'+c.id+'"><div class="dot" style="width:12px;height:12px;border-radius:50%;background:'+c.color+'"></div><div class="nm">'+esc(c.name)+(c.name===FIXED_NAME && (cur[c.id]||0)>(prev[c.id]||0) ? ' <span class="suggest">見直しサイン</span>' : '')+'</div><div class="am">'+yen(cur[c.id]||0)+diffHtml(cur[c.id]||0, prev[c.id]||0)+'</div></div>';
@@ -300,15 +317,16 @@ function renderSum(){
 function findTx(id){
   return (state.monthTransactions.concat(state.prevMonthTransactions, state.waiting)).find(t=>t.id===id);
 }
-let editing = null, editCat = undefined, editPay = undefined;
-function openEditor(id){
+let editing = null, editCat = undefined, editPay = undefined, splitRows = null;
+function openEditor(id, prefillRows){
   const t = findTx(id); if (!t) return;
-  editing = t; editCat = t.categoryId; editPay = t.paymentMethod || 'other';
+  editing = t; editCat = t.categoryId; editPay = t.paymentMethod || 'other'; splitRows = null;
   const s = t.categoryId===null ? suggest(t) : null;
   const sheet = document.getElementById('sheet');
   sheet.innerHTML =
     '<div style="font-weight:800;font-size:17px;margin-bottom:4px">'+esc(t.description || '(内容なし)')+'</div>' +
     '<div class="small">'+esc(t.date)+' ・ '+yen(t.amount)+'</div>' +
+    '<div id="edNormal">' +
     (s && catById(s.id) ? '<button class="btn" id="edSuggest">おすすめの「'+esc(catById(s.id).name)+'」で登録</button>' : '') +
     '<label>分類</label><div class="chips" id="edCats">' +
       (state.categories||[]).map(c=>'<button class="chip'+(editCat===c.id?' on':'')+'" data-c="'+c.id+'"><span style="color:'+c.color+'">●</span> '+esc(c.name)+'</button>').join('') +
@@ -318,6 +336,9 @@ function openEditor(id){
     '<label>日付</label><input type="date" id="edDate" value="'+esc(t.date)+'">' +
     '<label>支払い方法</label><div class="chips" id="edPays">' +
       Object.keys(PAYS).map(k=>'<button class="chip'+(editPay===k?' on':'')+'" data-p="'+k+'">'+PAYS[k]+'</button>').join('') + '</div>' +
+    '</div>' +
+    '<button class="btn sub" id="edSplitBtn">金額を分類ごとに分割する</button>' +
+    '<div id="edSplit" style="display:none"></div>' +
     '<button class="btn" id="edSave">保存する</button>' +
     '<div class="row2"><button class="btn ghost" id="edClose">閉じる</button><button class="btn ghost" id="edDelete">削除する</button></div>' +
     '<div class="msg" id="edMsg"></div>';
@@ -327,12 +348,28 @@ function openEditor(id){
   sheet.querySelectorAll('#edPays .chip').forEach(ch=> ch.addEventListener('click', ()=>{ editPay = ch.dataset.p; sheet.querySelectorAll('#edPays .chip').forEach(x=>x.classList.toggle('on', x===ch)); }));
   const sg = document.getElementById('edSuggest');
   if (sg) sg.addEventListener('click', ()=> busy(sg, async ()=>{ try { await api('classify', { id: t.id, categoryId: s.id }); closeEditor(); await load(); } catch(e){ document.getElementById('edMsg').textContent = '登録できなかったよ'; } }));
+  const spBtn = document.getElementById('edSplitBtn');
+  if (spBtn) spBtn.addEventListener('click', ()=> startSplit());
   const svBtn = document.getElementById('edSave');
   svBtn.addEventListener('click', ()=> busy(svBtn, async ()=>{
+    const msgEl = document.getElementById('edMsg');
     try {
-      await api('updateTransaction', { id: t.id, date: document.getElementById('edDate').value, description: document.getElementById('edDesc').value, amount: Number(document.getElementById('edAmount').value||0), paymentMethod: editPay, categoryId: editCat });
+      if (splitRows){
+        const sum = splitRows.reduce((s2,r)=>s2+Number(r.amount||0),0);
+        if (splitRows.length < 2){ msgEl.textContent = '分割は2行以上にしてね'; return; }
+        if (splitRows.some(r=>!(Number(r.amount)>0))){ msgEl.textContent = '金額が0以下の行があるよ'; return; }
+        if (sum !== t.amount){ msgEl.textContent = '分割の合計が元の金額と合っていないよ'; return; }
+        const first = splitRows[0];
+        await api('updateTransaction', { id: t.id, date: t.date, description: first.desc || t.description, amount: Number(first.amount), paymentMethod: t.paymentMethod || 'other', categoryId: first.cat });
+        for (let i=1;i<splitRows.length;i++){
+          const r = splitRows[i];
+          await api('addTransaction', { date: t.date, description: r.desc || t.description, amount: Number(r.amount), paymentMethod: t.paymentMethod || 'other', categoryId: r.cat });
+        }
+      } else {
+        await api('updateTransaction', { id: t.id, date: document.getElementById('edDate').value, description: document.getElementById('edDesc').value, amount: Number(document.getElementById('edAmount').value||0), paymentMethod: editPay, categoryId: editCat });
+      }
       closeEditor(); await load();
-    } catch(e){ document.getElementById('edMsg').textContent = '保存できなかったよ'; }
+    } catch(e){ msgEl.textContent = '保存できなかったよ'; }
   }));
   const delBtn = document.getElementById('edDelete');
   delBtn.addEventListener('click', ()=> busy(delBtn, async ()=>{
@@ -340,8 +377,54 @@ function openEditor(id){
     try { await api('deleteTransaction', { id: t.id }); closeEditor(); await load(); } catch(e){ document.getElementById('edMsg').textContent = '消せなかったよ'; }
   }));
   document.getElementById('edClose').addEventListener('click', closeEditor);
+  if (prefillRows) startSplit(prefillRows);
 }
-function closeEditor(){ document.getElementById('overlay').classList.remove('show'); document.getElementById('sheet').classList.remove('show'); }
+function closeEditor(){ splitRows = null; document.getElementById('overlay').classList.remove('show'); document.getElementById('sheet').classList.remove('show'); }
+
+// 金額の分割（1件を複数の分類に分ける）
+function startSplit(prefill){
+  if (!editing) return;
+  splitRows = (prefill && prefill.length)
+    ? prefill.map(r=>({ desc: r.desc || '', amount: Number(r.amount||0), cat: (r.cat===undefined ? null : r.cat) }))
+    : [ { desc: editing.description || '', amount: editing.amount, cat: editing.categoryId }, { desc:'', amount:0, cat:null } ];
+  const n = document.getElementById('edNormal'); if (n) n.style.display = 'none';
+  const b = document.getElementById('edSplitBtn'); if (b) b.style.display = 'none';
+  const box = document.getElementById('edSplit'); if (box) box.style.display = '';
+  renderSplitEditor();
+}
+function renderSplitEditor(){
+  const box = document.getElementById('edSplit'); if (!box || !splitRows) return;
+  const catOpts = sel => (state.categories||[]).map(c=>'<option value="'+c.id+'"'+(sel===c.id?' selected':'')+'>'+esc(c.name)+'</option>').join('') + '<option value="null"'+(sel===null?' selected':'')+'>確認待ち</option>';
+  box.innerHTML = '<div class="small" style="margin-top:10px">行ごとに分類を選んでね 分けた金額の合計が元の金額と一致すると保存できるよ<br>やめるときは「閉じる」で戻れるよ（元の明細はそのまま残るよ）</div>' +
+    splitRows.map((r,i)=>'<div style="border:1px solid #f1e9da;border-radius:10px;padding:8px;margin-top:8px">' +
+      '<input type="text" placeholder="内容" value="'+esc(r.desc)+'" data-sf="desc" data-i="'+i+'">' +
+      '<div class="row2" style="margin-top:6px"><input type="number" inputmode="numeric" placeholder="金額" value="'+(r.amount||'')+'" data-sf="amount" data-i="'+i+'">' +
+      '<select data-sf="cat" data-i="'+i+'" style="font-size:15px;padding:10px;border:1px solid #ddd2bd;border-radius:10px;background:#fff;width:100%">'+catOpts(r.cat)+'</select></div>' +
+      (splitRows.length>2 ? '<button class="btn ghost" data-del="'+i+'" style="margin-top:6px;padding:8px">この行を消す</button>' : '') +
+    '</div>').join('') +
+    '<button class="btn ghost" id="edSplitAdd" style="margin-top:8px">＋ 行を足す</button>' +
+    '<div id="edSplitSum" style="margin-top:8px;font-weight:700"></div>';
+  box.querySelectorAll('[data-sf="desc"], [data-sf="amount"]').forEach(inp=> inp.addEventListener('input', ()=>{
+    const i = Number(inp.dataset.i);
+    if (inp.dataset.sf === 'amount') splitRows[i].amount = Number(inp.value||0); else splitRows[i].desc = inp.value;
+    updateSplitSum();
+  }));
+  box.querySelectorAll('[data-sf="cat"]').forEach(sel=> sel.addEventListener('change', ()=>{
+    const i = Number(sel.dataset.i);
+    splitRows[i].cat = sel.value === 'null' ? null : Number(sel.value);
+  }));
+  box.querySelectorAll('[data-del]').forEach(b=> b.addEventListener('click', ()=>{ splitRows.splice(Number(b.dataset.del),1); renderSplitEditor(); }));
+  const add = document.getElementById('edSplitAdd');
+  if (add) add.addEventListener('click', ()=>{ splitRows.push({ desc:'', amount:0, cat:null }); renderSplitEditor(); });
+  updateSplitSum();
+}
+function updateSplitSum(){
+  const el = document.getElementById('edSplitSum'); if (!el || !editing || !splitRows) return;
+  const sum = splitRows.reduce((s,r)=>s+Number(r.amount||0),0);
+  const ok = sum === editing.amount;
+  el.textContent = '分割の合計 ' + yen(sum) + ' ／ 元の金額 ' + yen(editing.amount) + (ok ? '（一致）' : '（差額 ' + yen(editing.amount - sum) + '）');
+  el.style.color = ok ? '#2e9e5b' : '#b02a2a';
+}
 document.getElementById('overlay').addEventListener('click', closeEditor);
 
 // 追加フォーム
@@ -391,6 +474,15 @@ async function onReceipt(ev){
     const payLabel = { paypay:'PayPay', card:'カード', cash:'現金', bank:'銀行', other:'その他' };
     msg.textContent = '確認待ちに入れたよ（' + (r.extracted ? esc(r.extracted.description) + ' ' + yen(r.extracted.amount) + (r.extracted.paymentMethod ? '・' + (payLabel[r.extracted.paymentMethod] || '') : '') : '') + '）';
     await load();
+    // 明細が読めていたら、明細ごとに分類を選んで分割登録できる画面を開く
+    if (r.extracted && r.id && r.extracted.items && r.extracted.items.length){
+      const items = r.extracted.items;
+      const isum = items.reduce((s2,x)=>s2+Number(x.price||0),0);
+      const rows = items.map(x=>({ desc: x.name || '', amount: Number(x.price||0), cat: null }));
+      if (isum !== r.extracted.amount) rows.push({ desc:'差額', amount: r.extracted.amount - isum, cat: null });
+      msg.textContent = '明細ごとに分類を分けて登録できるよ';
+      openEditor(r.id, rows);
+    }
   } catch(e){ msg.textContent = '読み取れなかったよ 写真を選び直してね'; }
   ev.target.value = '';
 }
