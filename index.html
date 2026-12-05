@@ -134,7 +134,7 @@ function periodRangeOf(m){ const p=m.split('-').map(Number); const start=new Dat
 let month = periodKeyOf(new Date());
 let state = null;
 let view = 'sum';
-const CAT_ORDER = ['食料品','外食','日用品','車','固定費','ローン・住居','にこ','はるか','てっぺい','こうめ','その他'];
+const CAT_ORDER = ['食料品','外食','日用品','車','固定費','ローン・住居','にこ','はるか','てっぺい','こうめ','医療費','その他'];
 function sortCats(){
   if (!state || !state.categories) return;
   state.categories.sort((a,b)=>{
